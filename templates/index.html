@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Network Sniffer — Task 1</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+:root {
+  --bg:       #0f1117;
+  --bg2:      #161b27;
+  --bg3:      #1e2535;
+  --border:   #2a3148;
+  --text:     #e2e8f0;
+  --muted:    #8892a4;
+  --accent:   #3b82f6;
+  --green:    #22c55e;
+  --red:      #ef4444;
+  --yellow:   #eab308;
+  --purple:   #a78bfa;
+  --tcp:      #38bdf8;
+  --udp:      #4ade80;
+  --icmp:     #fbbf24;
+  --dns:      #c084fc;
+  --other:    #94a3b8;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', monospace;
+}
+[data-theme="light"] {
+  --bg:    #f8fafc;
+  --bg2:   #ffffff;
+  --bg3:   #f1f5f9;
+  --border:#cbd5e1;
+  --text:  #0f172a;
+  --muted: #64748b;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font-mono); background: var(--bg); color: var(--text); font-size: 13px; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+
+/* ── Top bar ── */
+header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bg2); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.logo { font-size: 14px; font-weight: 700; letter-spacing: .06em; color: var(--tcp); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); transition: background .3s; flex-shrink: 0; }
+.dot.live { background: var(--green); animation: blink 1.4s ease-in-out infinite; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+.iface-label { font-size: 11px; color: var(--muted); }
+.spacer { flex: 1; }
+.btn { padding: 5px 14px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; font-family: var(--font-mono); font-size: 12px; transition: all .15s; }
+.btn:hover { background: var(--bg3); }
+.btn:active { transform: scale(.97); }
+.btn.start  { border-color: var(--green); color: var(--green); }
+.btn.start:hover { background: rgba(34,197,94,.1); }
+.btn.stop   { border-color: var(--red); color: var(--red); }
+.btn.stop:hover { background: rgba(239,68,68,.1); }
+.btn.clear  { border-color: var(--muted); color: var(--muted); }
+.timer { font-size: 12px; color: var(--muted); min-width: 44px; text-align: right; }
+.theme-btn { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 16px; padding: 4px; }
+
+/* ── Stats row ── */
+.stats-bar { display: grid; grid-template-columns: repeat(6,1fr); gap: 8px; padding: 10px 16px; background: var(--bg2); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.stat { background: var(--bg3); border-radius: 8px; padding: 8px 10px; text-align: center; }
+.stat .n { font-size: 20px; font-weight: 700; }
+.stat .l { font-size: 10px; color: var(--muted); letter-spacing: .08em; margin-top: 2px; }
+.stat.s-total .n { color: var(--text); }
+.stat.s-tcp   .n { color: var(--tcp); }
+.stat.s-udp   .n { color: var(--udp); }
+.stat.s-icmp  .n { color: var(--icmp); }
+.stat.s-dns   .n { color: var(--dns); }
+.stat.s-other .n { color: var(--other); }
+
+/* ── Main layout ── */
+.main { display: flex; flex: 1; overflow: hidden; }
+
+/* ── Filter sidebar ── */
+.sidebar { width: 200px; border-right: 1px solid var(--border); background: var(--bg2); padding: 12px; display: flex; flex-direction: column; gap: 12px; flex-shrink: 0; overflow-y: auto; }
+.sidebar h3 { font-size: 10px; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; margin-bottom: 4px; }
+.sidebar label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 4px; }
+.sidebar select, .sidebar input { width: 100%; padding: 5px 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-family: var(--font-mono); font-size: 12px; }
+.sidebar select:focus, .sidebar input:focus { outline: none; border-color: var(--accent); }
+.sidebar .section { border-top: 1px solid var(--border); padding-top: 10px; }
+
+.proto-filter { display: flex; flex-direction: column; gap: 4px; }
+.proto-chip { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 5px; cursor: pointer; user-select: none; transition: background .1s; }
+.proto-chip:hover { background: var(--bg3); }
+.proto-chip input[type=checkbox] { accent-color: var(--accent); }
+.proto-chip span { font-size: 11px; }
+.chip-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+/* bps meter */
+.bps-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin-top: 4px; }
+.bps-fill { height: 100%; background: var(--accent); width: 0%; transition: width .4s; border-radius: 2px; }
+
+/* ── Packet table ── */
+.table-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.tbl-header { display: grid; grid-template-columns: 48px 100px 64px 130px 130px 56px 56px 90px 44px 52px; gap: 0; background: var(--bg3); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.th { padding: 7px 8px; font-size: 10px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; white-space: nowrap; }
+.pkt-list { flex: 1; overflow-y: auto; scroll-behavior: smooth; }
+.pkt-list::-webkit-scrollbar { width: 6px; }
+.pkt-list::-webkit-scrollbar-track { background: transparent; }
+.pkt-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.pkt-row { display: grid; grid-template-columns: 48px 100px 64px 130px 130px 56px 56px 90px 44px 52px; gap: 0; border-bottom: 1px solid var(--border); cursor: pointer; transition: background .08s; }
+.pkt-row:hover { background: var(--bg3); }
+.pkt-row.selected { background: rgba(59,130,246,.12); border-left: 2px solid var(--accent); }
+.pkt-row.new-pkt { animation: flash .3s ease-out; }
+@keyframes flash { from { background: rgba(59,130,246,.25); } to { background: transparent; } }
+.td { padding: 5px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.td-id   { color: var(--muted); font-size: 11px; }
+.td-time { color: var(--muted); font-size: 11px; }
+.td-src  { color: var(--green); }
+.td-dst  { color: var(--red); }
+.td-flags { color: var(--muted); font-size: 11px; }
+.td-ttl, .td-len { color: var(--muted); text-align: right; }
+
+.badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; letter-spacing: .04em; }
+.badge-TCP   { background: rgba(56,189,248,.15); color: var(--tcp); }
+.badge-UDP   { background: rgba(74,222,128,.15); color: var(--udp); }
+.badge-ICMP  { background: rgba(251,191,36,.15); color: var(--icmp); }
+.badge-DNS   { background: rgba(192,132,252,.15); color: var(--dns); }
+.badge-OTHER { background: rgba(148,163,184,.15); color: var(--other); }
+
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--muted); gap: 8px; }
+.empty-state .icon { font-size: 32px; opacity: .3; }
+
+/* ── Detail panel ── */
+.detail { width: 300px; border-left: 1px solid var(--border); background: var(--bg2); display: flex; flex-direction: column; flex-shrink: 0; overflow-y: auto; }
+.detail-header { padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 10px; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; display: flex; justify-content: space-between; align-items: center; }
+.detail-body { padding: 12px 14px; flex: 1; }
+.detail-section { margin-bottom: 14px; }
+.detail-section h4 { font-size: 10px; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.detail-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 12px; }
+.detail-row .dk { color: var(--muted); }
+.detail-row .dv { color: var(--text); text-align: right; font-weight: 600; }
+.payload-box { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 11px; color: var(--muted); word-break: break-all; line-height: 1.6; margin-top: 8px; }
+.no-selection { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--muted); gap: 6px; font-size: 12px; opacity: .5; }
+
+/* ── Footer ── */
+footer { padding: 5px 16px; background: var(--bg2); border-top: 1px solid var(--border); display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); flex-shrink: 0; }
+.footer-status { display: flex; align-items: center; gap: 6px; }
+
+/* ── Scrollbar auto-follow toggle ── */
+.autoscroll-label { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); cursor: pointer; }
+.autoscroll-label input { accent-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<header>
+  <div class="logo">⬡ NETSNIFFER</div>
+  <div class="dot" id="dot"></div>
+  <span class="iface-label" id="iface-lbl">idle</span>
+  <div class="spacer"></div>
+
+  <label class="autoscroll-label">
+    <input type="checkbox" id="autoscroll" checked> auto-scroll
+  </label>
+
+  <div style="display:flex;gap:4px;align-items:center;margin-left:8px">
+    <input type="text" id="iface-input" placeholder="iface (e.g. eth0)" style="width:130px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:12px;">
+    <input type="text" id="bpf-input" placeholder="BPF filter" style="width:120px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:12px;">
+  </div>
+
+  <button class="btn start" id="btn-start" onclick="startCapture()">▶ Start</button>
+  <button class="btn stop"  id="btn-stop"  onclick="stopCapture()" disabled>⏹ Stop</button>
+  <button class="btn clear" onclick="clearAll()">✕ Clear</button>
+  <button class="theme-btn" onclick="toggleTheme()" title="Toggle theme">◐</button>
+  <span class="timer" id="timer">00:00</span>
+</header>
+
+<!-- Stats -->
+<div class="stats-bar">
+  <div class="stat s-total"><div class="n" id="s-total">0</div><div class="l">TOTAL</div></div>
+  <div class="stat s-tcp">  <div class="n" id="s-tcp">0</div>  <div class="l">TCP</div></div>
+  <div class="stat s-udp">  <div class="n" id="s-udp">0</div>  <div class="l">UDP</div></div>
+  <div class="stat s-icmp"> <div class="n" id="s-icmp">0</div> <div class="l">ICMP</div></div>
+  <div class="stat s-dns">  <div class="n" id="s-dns">0</div>  <div class="l">DNS</div></div>
+  <div class="stat s-other"><div class="n" id="s-other">0</div><div class="l">OTHER</div></div>
+</div>
+
+<!-- Main -->
+<div class="main">
+
+  <!-- Sidebar filters -->
+  <div class="sidebar">
+    <div>
+      <h3>Protocol</h3>
+      <div class="proto-filter">
+        <label class="proto-chip"><input type="checkbox" value="TCP"   checked onchange="applyFilter()"><div class="chip-dot" style="background:var(--tcp)"></div><span>TCP</span></label>
+        <label class="proto-chip"><input type="checkbox" value="UDP"   checked onchange="applyFilter()"><div class="chip-dot" style="background:var(--udp)"></div><span>UDP</span></label>
+        <label class="proto-chip"><input type="checkbox" value="ICMP"  checked onchange="applyFilter()"><div class="chip-dot" style="background:var(--icmp)"></div><span>ICMP</span></label>
+        <label class="proto-chip"><input type="checkbox" value="DNS"   checked onchange="applyFilter()"><div class="chip-dot" style="background:var(--dns)"></div><span>DNS</span></label>
+        <label class="proto-chip"><input type="checkbox" value="OTHER" checked onchange="applyFilter()"><div class="chip-dot" style="background:var(--other)"></div><span>OTHER</span></label>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>IP Filter</h3>
+      <label>Source IP</label>
+      <input type="text" id="flt-src" placeholder="e.g. 192.168" oninput="applyFilter()">
+      <label style="margin-top:6px">Dest IP</label>
+      <input type="text" id="flt-dst" placeholder="any" oninput="applyFilter()">
+    </div>
+
+    <div class="section">
+      <h3>Port</h3>
+      <input type="text" id="flt-port" placeholder="e.g. 443" oninput="applyFilter()">
+    </div>
+
+    <div class="section">
+      <h3>Packet rate</h3>
+      <div style="font-size:18px;font-weight:700;color:var(--accent)" id="pps-val">0</div>
+      <div style="font-size:10px;color:var(--muted);margin-top:2px">pkts / sec</div>
+      <div class="bps-bar"><div class="bps-fill" id="bps-fill"></div></div>
+    </div>
+
+    <div class="section">
+      <h3>Quick jump</h3>
+      <button class="btn" style="width:100%;margin-bottom:4px;font-size:11px" onclick="filterPort(443)">Port 443 (HTTPS)</button>
+      <button class="btn" style="width:100%;margin-bottom:4px;font-size:11px" onclick="filterPort(53)">Port 53 (DNS)</button>
+      <button class="btn" style="width:100%;font-size:11px" onclick="filterPort(80)">Port 80 (HTTP)</button>
+    </div>
+  </div>
+
+  <!-- Packet table -->
+  <div class="table-wrap">
+    <div class="tbl-header">
+      <div class="th">#</div>
+      <div class="th">Time</div>
+      <div class="th">Proto</div>
+      <div class="th">Source</div>
+      <div class="th">Destination</div>
+      <div class="th">Sport</div>
+      <div class="th">Dport</div>
+      <div class="th">Flags</div>
+      <div class="th" style="text-align:right">TTL</div>
+      <div class="th" style="text-align:right">Len</div>
+    </div>
+    <div class="pkt-list" id="pkt-list">
+      <div class="empty-state">
+        <div class="icon">◈</div>
+        <div>No packets yet</div>
+        <div style="font-size:11px">Click ▶ Start and run with sudo</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Detail panel -->
+  <div class="detail">
+    <div class="detail-header">
+      <span>Packet detail</span>
+      <span id="detail-id" style="color:var(--accent)"></span>
+    </div>
+    <div class="detail-body" id="detail-body">
+      <div class="no-selection">
+        <div>◇</div>
+        <div>Select a packet</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Footer -->
+<footer>
+  <div class="footer-status">
+    <span id="footer-txt">Idle · waiting for capture</span>
+  </div>
+  <span>Task 1 — Basic Network Sniffer · localhost:5000</span>
+</footer>
+
+<script>
+const socket = io();
+let allPackets = [], filteredPackets = [];
+let selected = null;
+let timerInt = null, elapsed = 0;
+let ppsCount = 0, ppsInt = null;
+let running = false;
+
+// ── Socket events ─────────────────────────────────────────────────────────────
+socket.on("connect", () => {
+  document.getElementById("footer-txt").textContent = "Connected to server";
+});
+socket.on("disconnect", () => {
+  document.getElementById("footer-txt").textContent = "Disconnected from server";
+});
+socket.on("capture_status", d => {
+  running = d.running;
+  document.getElementById("dot").className = "dot" + (running ? " live" : "");
+  document.getElementById("iface-lbl").textContent = running ? "capturing…" : "stopped";
+  document.getElementById("btn-start").disabled = running;
+  document.getElementById("btn-stop").disabled = !running;
+  document.getElementById("footer-txt").textContent = running ? "Capturing live traffic…" : "Capture stopped";
+  if (running) { startTimer(); startPPS(); }
+  else          { stopTimer(); stopPPS(); }
+});
+socket.on("stats", d => {
+  document.getElementById("s-total").textContent = d.total;
+  document.getElementById("s-tcp").textContent   = d.TCP;
+  document.getElementById("s-udp").textContent   = d.UDP;
+  document.getElementById("s-icmp").textContent  = d.ICMP;
+  document.getElementById("s-dns").textContent   = d.DNS;
+  document.getElementById("s-other").textContent = d.OTHER;
+});
+socket.on("packet", pkt => {
+  ppsCount++;
+  allPackets.push(pkt);
+  if (matchFilter(pkt)) {
+    filteredPackets.push(pkt);
+    appendRow(pkt);
+  }
+});
+socket.on("error", d => {
+  document.getElementById("footer-txt").textContent = "Error: " + d.msg;
+});
+
+// ── Controls ──────────────────────────────────────────────────────────────────
+function startCapture() {
+  const iface = document.getElementById("iface-input").value.trim() || null;
+  const bpf   = document.getElementById("bpf-input").value.trim() || null;
+  socket.emit("start_capture", { iface, filter: bpf });
+}
+function stopCapture() { socket.emit("stop_capture"); }
+function clearAll() {
+  socket.emit("clear");
+  allPackets = []; filteredPackets = [];
+  selected = null;
+  document.getElementById("pkt-list").innerHTML = `<div class="empty-state"><div class="icon">◈</div><div>Cleared</div></div>`;
+  document.getElementById("detail-body").innerHTML = `<div class="no-selection"><div>◇</div><div>Select a packet</div></div>`;
+  document.getElementById("detail-id").textContent = "";
+  elapsed = 0; document.getElementById("timer").textContent = "00:00";
+}
+
+// ── Filter ────────────────────────────────────────────────────────────────────
+function getCheckedProtos() {
+  return [...document.querySelectorAll('.proto-filter input:checked')].map(i => i.value);
+}
+function matchFilter(p) {
+  const protos = getCheckedProtos();
+  if (!protos.includes(p.proto)) return false;
+  const src  = document.getElementById("flt-src").value.trim();
+  const dst  = document.getElementById("flt-dst").value.trim();
+  const port = document.getElementById("flt-port").value.trim();
+  if (src  && !p.src.includes(src)) return false;
+  if (dst  && !p.dst.includes(dst)) return false;
+  if (port) { const pp = parseInt(port); if (p.sport !== pp && p.dport !== pp) return false; }
+  return true;
+}
+function applyFilter() {
+  filteredPackets = allPackets.filter(matchFilter);
+  rebuildTable();
+}
+function filterPort(p) {
+  document.getElementById("flt-port").value = p;
+  applyFilter();
+}
+
+// ── Table rendering ───────────────────────────────────────────────────────────
+function rebuildTable() {
+  const list = document.getElementById("pkt-list");
+  if (filteredPackets.length === 0) {
+    list.innerHTML = `<div class="empty-state"><div class="icon">◈</div><div>No matching packets</div></div>`;
+    return;
+  }
+  list.innerHTML = filteredPackets.slice(-500).map(rowHTML).join("");
+  list.querySelectorAll(".pkt-row").forEach(r => {
+    r.addEventListener("click", () => selectPacket(parseInt(r.dataset.id)));
+  });
+  if (selected) {
+    const el = list.querySelector(`[data-id="${selected.id}"]`);
+    if (el) el.classList.add("selected");
+  }
+  if (document.getElementById("autoscroll").checked) list.scrollTop = list.scrollHeight;
+}
+function appendRow(pkt) {
+  const list = document.getElementById("pkt-list");
+  const empty = list.querySelector(".empty-state");
+  if (empty) empty.remove();
+  const div = document.createElement("div");
+  div.innerHTML = rowHTML(pkt);
+  const row = div.firstChild;
+  row.addEventListener("click", () => selectPacket(pkt.id));
+  if (selected && pkt.id === selected.id) row.classList.add("selected");
+  row.classList.add("new-pkt");
+  list.appendChild(row);
+  if (list.children.length > 500) list.removeChild(list.firstChild);
+  if (document.getElementById("autoscroll").checked) list.scrollTop = list.scrollHeight;
+}
+function rowHTML(p) {
+  const sp = p.sport || "—", dp = p.dport || "—";
+  const fl = p.flags && p.flags !== "—" ? p.flags : "—";
+  return `<div class="pkt-row" data-id="${p.id}">
+    <div class="td td-id">${p.id}</div>
+    <div class="td td-time">${p.time}</div>
+    <div class="td"><span class="badge badge-${p.proto}">${p.proto}</span></div>
+    <div class="td td-src">${p.src}</div>
+    <div class="td td-dst">${p.dst}</div>
+    <div class="td" style="color:var(--muted)">${sp}</div>
+    <div class="td" style="color:var(--muted)">${dp}</div>
+    <div class="td td-flags">${fl}</div>
+    <div class="td td-ttl">${p.ttl}</div>
+    <div class="td td-len">${p.len}</div>
+  </div>`;
+}
+
+// ── Detail panel ──────────────────────────────────────────────────────────────
+function selectPacket(id) {
+  selected = allPackets.find(p => p.id === id);
+  document.querySelectorAll(".pkt-row").forEach(r => r.classList.remove("selected"));
+  document.querySelectorAll(`[data-id="${id}"]`).forEach(r => r.classList.add("selected"));
+  if (!selected) return;
+  document.getElementById("detail-id").textContent = "#" + selected.id;
+
+  const ipRows = [
+    ["Source IP", selected.src],
+    ["Dest IP",   selected.dst],
+    ["TTL",       selected.ttl],
+    ["Length",    selected.len + " B"],
+    ["Protocol",  selected.proto],
+    ["Time",      selected.time],
+  ];
+  const tRows = [];
+  if (selected.sport !== undefined) tRows.push(["Src Port", selected.sport]);
+  if (selected.dport !== undefined) tRows.push(["Dst Port", selected.dport]);
+  if (selected.flags && selected.flags !== "—") tRows.push(["Flags", selected.flags]);
+  if (selected.seq  !== undefined) tRows.push(["Seq",  selected.seq]);
+  if (selected.ack  !== undefined) tRows.push(["Ack",  selected.ack]);
+  if (selected.query) tRows.push(["Query", selected.query]);
+  if (selected.type !== undefined) tRows.push(["ICMP Type", selected.type]);
+  if (selected.code !== undefined) tRows.push(["ICMP Code", selected.code]);
+
+  let payloadHTML = "";
+  if (selected.payload) {
+    payloadHTML = `<div class="detail-section"><h4>Payload (hex)</h4><div class="payload-box">${selected.payload}</div></div>`;
+  } else if (selected.proto === "TCP" && (selected.dport === 443 || selected.sport === 443)) {
+    payloadHTML = `<div class="detail-section"><h4>Payload</h4><div class="payload-box" style="color:var(--yellow)">TLS encrypted — port 443</div></div>`;
+  }
+
+  document.getElementById("detail-body").innerHTML = `
+    <div class="detail-section">
+      <h4>IP Layer</h4>
+      ${ipRows.map(([k,v]) => `<div class="detail-row"><span class="dk">${k}</span><span class="dv">${v}</span></div>`).join("")}
+    </div>
+    ${tRows.length ? `<div class="detail-section"><h4>Transport / App</h4>${tRows.map(([k,v]) => `<div class="detail-row"><span class="dk">${k}</span><span class="dv">${v}</span></div>`).join("")}</div>` : ""}
+    ${payloadHTML}
+  `;
+}
+
+// ── Timer & PPS ───────────────────────────────────────────────────────────────
+function startTimer() {
+  clearInterval(timerInt);
+  timerInt = setInterval(() => {
+    elapsed++;
+    document.getElementById("timer").textContent =
+      String(Math.floor(elapsed/60)).padStart(2,"0") + ":" + String(elapsed%60).padStart(2,"0");
+  }, 1000);
+}
+function stopTimer() { clearInterval(timerInt); }
+function startPPS() {
+  clearInterval(ppsInt);
+  ppsInt = setInterval(() => {
+    document.getElementById("pps-val").textContent = ppsCount;
+    const pct = Math.min(ppsCount * 5, 100);
+    document.getElementById("bps-fill").style.width = pct + "%";
+    ppsCount = 0;
+  }, 1000);
+}
+function stopPPS() { clearInterval(ppsInt); document.getElementById("pps-val").textContent = 0; }
+
+// ── Theme ─────────────────────────────────────────────────────────────────────
+function toggleTheme() {
+  const html = document.documentElement;
+  html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+}
+</script>
+</body>
+</html>
